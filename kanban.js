@@ -341,14 +341,28 @@ function groupBy(list, keyGetter) {
   return map;
 }
 
-const orderedEntries = (obj, keyList) => {
-  var entries = [];
+const orderedEntries = (obj, keyList, labelOf = (k) => k) => {
+  const entries = [];
+  const used = new Set();
+  const add = (k) => {
+    if (used.has(k)) return;
+    used.add(k);
+    entries.push([k, obj[k]]);
+  };
   keyList.forEach((k) => {
-    if (typeof obj[k] !== "undefined") entries.push([k, obj[k]]);
+    if (typeof obj[k] !== "undefined") add(k);
+    // orders saved before Key columns were keyed by id hold labels
+    else
+      Object.keys(obj)
+        .filter((ok) => `${labelOf(ok)}` === `${k}`)
+        .forEach(add);
   });
-  for (const k of Object.keys(obj).sort()) {
-    if (!keyList.includes(k)) entries.push([k, obj[k]]);
-  }
+  const byLabel = (a, b) => {
+    const la = `${labelOf(a)}`;
+    const lb = `${labelOf(b)}`;
+    return la < lb ? -1 : la > lb ? 1 : 0;
+  };
+  Object.keys(obj).sort(byLabel).forEach(add);
   return entries;
 };
 
@@ -683,7 +697,7 @@ const run = async (
     }
   }
   const use_column_order = [...new Set(column_order)];
-  let originalColNames = {};
+  const colLabels = {};
   const column_field_field = fields.find((f) => f.name === column_field);
   if (
     column_field_field &&
@@ -702,14 +716,13 @@ const run = async (
     });
     const refRows = await reftable.getRows({}, forUser);
     refRows.forEach((r) => {
-      if (cols[r.id]) {
-        cols[r[column_field_field.attributes.summary_field]] = cols[r.id];
-        delete cols[r.id];
-      } else if (!restrictColsTo || restrictColsTo.has(r.id))
-        cols[r[column_field_field.attributes.summary_field]] = [];
-      originalColNames[r[column_field_field.attributes.summary_field]] = r.id;
+      // key columns by id, summary labels need not be unique
+      colLabels[r.id] = r[column_field_field.attributes.summary_field];
+      if (!cols[r.id] && (!restrictColsTo || restrictColsTo.has(r.id)))
+        cols[r.id] = [];
     });
   }
+  const colLabel = (k) => colLabels[k] ?? k;
 
   const ncols = Object.entries(cols).length;
   const sortCol = position_field
@@ -725,10 +738,7 @@ const run = async (
       let maxpos = -1000000;
       let href = `/view/${text(view_to_create)}?${text_attr(
         column_field,
-      )}=${text_attr(originalColNames[hdrName] || hdrName)}${position_setter(
-        position_field,
-        maxpos,
-      )}${
+      )}=${text_attr(hdrName)}${position_setter(position_field, maxpos)}${
         swimlane_field ? `&${swimlane_field}=${swimVal}` : ""
       }${state_fields_qs}`;
       if (create_view_display === "Popup")
@@ -746,7 +756,7 @@ const run = async (
           },
           div(
             { class: "card-header d-flex justify-content-between" },
-            h6({ class: "card-title" }, text_attr(hdrName)),
+            h6({ class: "card-title" }, text_attr(colLabel(hdrName))),
             view_to_create &&
               role <= table.min_role_write &&
               create_at_top &&
@@ -872,9 +882,7 @@ const run = async (
           colrows.forEach((colrow) => {
             if (!columnFilterData[colrow._column])
               columnFilterData[colrow._column] = new Set();
-            columnFilterData[colrow._column].add(
-              colrow[refField.attributes.summary_field],
-            );
+            columnFilterData[colrow._column].add(`${colrow.id}`);
           });
         }
       }
@@ -914,9 +922,11 @@ const run = async (
         );
       });
 
-      const col_divs = orderedEntries(mycols, use_column_order || []).map(
-        get_col_divs(value),
-      );
+      const col_divs = orderedEntries(
+        mycols,
+        use_column_order || [],
+        colLabel,
+      ).map(get_col_divs(value));
 
       if (col_divs.length === 0) return "";
       return div(
@@ -946,7 +956,7 @@ const run = async (
       );
     });
   } else {
-    const col_divs = orderedEntries(cols, use_column_order || []).map(
+    const col_divs = orderedEntries(cols, use_column_order || [], colLabel).map(
       get_col_divs(null),
     );
     inner = div(
@@ -1049,12 +1059,10 @@ const set_card_value = async (
     const reftable = await Table.findOne({
       name: column_field_field.reftable_name,
     });
-    const refrow = await reftable.getRow(
-      {
-        [column_field_field.attributes.summary_field]: body[column_field],
-      },
-      forUser,
-    );
+    // the client sends the column's id: summary labels need not be unique
+    const refRows = await reftable.getRows({}, forUser);
+    const refrow = refRows.find((r) => `${r.id}` === `${body[column_field]}`);
+    if (!refrow) return { json: { error: "Column not found" } };
     colval = refrow.id;
   }
   const updRow = { [column_field]: colval };
